@@ -34,11 +34,12 @@ from .store import ProjectStore
 
 
 class Workflow:
-    def __init__(self, store: ProjectStore) -> None:
+    def __init__(self, store: ProjectStore, username: str = "admin") -> None:
         self.store = store
+        self.username = username
 
     def _settings(self) -> dict[str, Any]:
-        return load_settings()
+        return load_settings(self.username)
 
     @staticmethod
     def normalize_video_generation_duration(value: Any, shot_duration: Any = 0) -> int:

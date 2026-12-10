@@ -6,18 +6,19 @@ from nicegui import ui
 
 from video_recreation.config import (
     AUTH_COOKIE_SECURE,
-    AUTH_PASSWORD,
     AUTH_SESSION_MAX_AGE,
     AUTH_SESSION_SECRET,
+    ensure_user_store,
+    migrate_legacy_settings,
 )
 from video_recreation.ui import configure_static_files
 
 
-if not AUTH_PASSWORD:
-    raise RuntimeError("请在 .env 中设置 APP_PASSWORD 后再启动工作台。")
 if len(AUTH_SESSION_SECRET) < 32:
     raise RuntimeError("APP_SESSION_SECRET 至少需要 32 个字符，请先在 .env 中生成。")
 
+ensure_user_store()
+migrate_legacy_settings()
 configure_static_files()
 
 ui.run(

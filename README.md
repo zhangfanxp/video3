@@ -1,6 +1,6 @@
 # 爆款视频复刻工作台
 
-本地单人视频创作工作台，使用 NiceGUI 构建。服务地址、模型名和 API Key 保存在项目根目录的 `.env`；项目素材保存在 `data/projects/`。本项目没有 MySQL：SQLite 保存工作台项目状态，项目内容同时按阶段写入本地 JSON 文件，方便查看和备份。
+本地视频创作工作台，使用 NiceGUI 构建。系统账号保存在项目根目录的 `users.json`；每个账号的服务地址、模型名和 API Key 单独保存在 `.env`。项目素材保存在 `data/projects/`。本项目没有 MySQL：SQLite 保存工作台项目状态，项目内容同时按阶段写入本地 JSON 文件，方便查看和备份。
 
 ## macOS 首次部署
 
@@ -12,7 +12,7 @@
 cp .env.example .env
 ```
 
-在 `.env` 中设置登录密码、生成会话密钥，并填写需要的百炼 API Key。`.env`、用户视频、生成文件和数据库都不会提交到 GitHub。
+在 `.env` 中生成会话密钥，并填写需要的百炼 API Key。首次启动会创建 `users.json`，默认管理员账号为 `admin`，密码为 `1qaz2wsx`。`.env`、`users.json`、用户视频、生成文件和数据库都不会提交到 GitHub。
 
 ### 1. 安装 uv 与 FFmpeg
 
@@ -43,13 +43,15 @@ uv sync
 
 ### 3. 配置 API Key 并启动本地服务
 
-打开项目根目录的 `.env`，填写登录凭据和百炼 API Key：
+打开项目根目录的 `.env`，填写会话密钥和百炼 API Key：
 
 ```bash
 open -e .env
 ```
 
-登录账号由 `APP_USERNAME`、`APP_PASSWORD` 配置。本机初始账号为 `admin`；本机密码只保存在未提交的 `.env` 中。新部署时请在 `.env` 中自行设置密码。`APP_SESSION_SECRET` 必须设置为随机长字符串，可用下列命令生成，再复制到 `.env`：
+首次启动会在项目根目录创建 `users.json`，其中保存账号和明文密码。初始管理员账号为 `admin`，密码为 `1qaz2wsx`。登录后请在「账号管理」中尽快修改初始密码；管理员也可以创建账号、重置密码或删除普通账号。该文件已加入 Git 忽略规则，不会上传到 GitHub。
+
+`APP_SESSION_SECRET` 必须设置为随机长字符串，可用下列命令生成，再复制到 `.env`：
 
 ```bash
 python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
@@ -105,7 +107,7 @@ cloudflared tunnel run video-recreation
 
 然后通过 `https://video.example.com` 访问。Cloudflare Tunnel 的本地管理流程和配置字段见 [Cloudflare 官方指南](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/create-local-tunnel/)。
 
-对外开放前，请在 `.env` 中设置只有你知道的强密码和随机 `APP_SESSION_SECRET`。不要把 `.env`、Cloudflare Tunnel 凭据文件或含用户素材的 `data/`、`output/` 目录提交到 GitHub。
+对外开放前，请在「账号管理」中更改默认管理员密码，并设置随机 `APP_SESSION_SECRET`。不要把 `.env`、`users.json`、Cloudflare Tunnel 凭据文件或含用户素材的 `data/`、`output/` 目录提交到 GitHub。
 
 ### 常用操作
 
@@ -158,7 +160,7 @@ data/
 
 ## 服务配置
 
-工作台的「服务设置」页会将地址、模型名和密钥保存到项目根目录 `.env`：
+工作台的「服务设置」页会将当前账号的地址、模型名和密钥保存到项目根目录 `.env` 的 `APP_USER_SETTINGS_JSON` 配置中。各账号的配置相互独立；新账号使用默认服务地址和模型名，需要分别填写自己的百炼 API Key。原有 `.env` 全局配置会在首次启动时迁移给 `admin`。
 
 - PySceneDetect：默认直接调用已安装的本地 Python 库，不需要单独运行服务。若要使用自定义 HTTP API，可在设置页填写 multipart POST 地址（字段 `file`、`threshold`）；同步接口可直接返回场景列表，异步接口可返回 `202` 与 `task_id`，工作台会轮询任务并读取结果。异步调用会关闭 API 侧图片/视频导出，由工作台统一提取镜头片段和候选首帧；配置的路由返回 404 时会回退到本地库。
 - VibeVoice-ASR：默认 `http://127.0.0.1:7862/api/asr`。
@@ -176,7 +178,10 @@ data/
 - `video_recreation/providers.py`：Qwen、VibeVoice-ASR、图像 API 和 Wan 接口。
 - `video_recreation/media.py`：PySceneDetect、FFmpeg、FFprobe 与最终合成。
 - `video_recreation/store.py`：SQLite 索引和本地 JSON 阶段记录。
-- `.env`：各服务地址、模型名和密钥，已加入 Git 忽略。
+- `.env`：会话设置和按账号隔离的服务地址、模型名及密钥，已加入 Git 忽略。
+- `users.json`：系统账号和明文密码，已加入 Git 忽略；首次启动时自动创建默认管理员。
 - `.env.example`：新部署时复制使用的配置模板，不含真实密钥。
 - `data/`：SQLite 项目索引和每个项目的素材/JSON 文件。
 - `output/`：本机示例及中间素材，不纳入代码仓库。
+
+当前账号体系用于登录和隔离模型/服务配置。项目列表和 `data/` 项目素材仍由所有已登录账号共用。

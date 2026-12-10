@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -13,13 +12,17 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 from .config import (
-    AUTH_PASSWORD,
-    AUTH_USERNAME,
     DATA_ROOT,
     PROJECT_ROOT,
+    authenticate_user,
+    create_user,
+    delete_user,
+    get_user,
+    load_users,
     load_settings,
     project_dir,
     save_settings,
+    update_user_password,
 )
 from .providers import ProviderError, test_service_connections
 from .store import ProjectStore
@@ -27,7 +30,20 @@ from .workflow import Workflow
 
 
 store = ProjectStore()
-workflow = Workflow(store)
+
+
+def _current_username() -> str:
+    return str(app.storage.user.get("username") or "admin")
+
+
+class _UserWorkflow:
+    """Bind each workflow operation to the account that initiated it."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(Workflow(store, _current_username()), name)
+
+
+workflow = _UserWorkflow()
 
 
 class LoginRequiredMiddleware(BaseHTTPMiddleware):
@@ -42,14 +58,24 @@ class LoginRequiredMiddleware(BaseHTTPMiddleware):
 
         session_id = request.session.get("id")
         user_storage = app.storage._users.get(session_id) if session_id else None
-        if user_storage and user_storage.get("authenticated"):
+        if (
+            user_storage
+            and user_storage.get("authenticated")
+            and get_user(str(user_storage.get("username") or ""))
+        ):
             return await call_next(request)
 
         return RedirectResponse("/login", status_code=303)
 
 
 def _is_authenticated() -> bool:
-    return bool(app.storage.user.get("authenticated"))
+    username = str(app.storage.user.get("username") or "")
+    return bool(app.storage.user.get("authenticated") and get_user(username))
+
+
+def _is_admin() -> bool:
+    user = get_user(_current_username())
+    return bool(_is_authenticated() and user and user.get("is_admin"))
 
 
 def _require_login() -> bool:
@@ -241,6 +267,12 @@ def _shell(active: str = "projects") -> None:
                 icon="tune",
                 on_click=lambda: ui.navigate.to("/settings"),
             ).props("flat").classes("text-slate-300")
+            if _is_admin():
+                ui.button(
+                    "账号管理",
+                    icon="manage_accounts",
+                    on_click=lambda: ui.navigate.to("/accounts"),
+                ).props("flat").classes("text-slate-300")
             ui.button("退出登录", icon="logout", on_click=_logout).props(
                 "flat"
             ).classes("text-slate-300")
@@ -606,7 +638,7 @@ def login_page() -> None:
                     "text-sm muted"
                 )
 
-            username = ui.input("账号", value=AUTH_USERNAME).classes("w-full")
+            username = ui.input("账号", value="admin").classes("w-full")
             password = ui.input(
                 "密码", password=True, password_toggle_button=True
             ).classes("w-full")
@@ -615,17 +647,11 @@ def login_page() -> None:
             def authenticate() -> None:
                 submitted_username = str(username.value or "").strip()
                 submitted_password = str(password.value or "")
-                username_ok = hmac.compare_digest(
-                    submitted_username.encode("utf-8"),
-                    AUTH_USERNAME.encode("utf-8"),
-                )
-                password_ok = hmac.compare_digest(
-                    submitted_password.encode("utf-8"),
-                    AUTH_PASSWORD.encode("utf-8"),
-                )
-                if username_ok and password_ok:
+                user = authenticate_user(submitted_username, submitted_password)
+                if user:
                     app.storage.user["authenticated"] = True
-                    app.storage.user["username"] = AUTH_USERNAME
+                    app.storage.user["username"] = user["username"]
+                    app.storage.user["is_admin"] = bool(user.get("is_admin"))
                     ui.navigate.to("/")
                     return
                 error_label.set_text("账号或密码不正确")
@@ -2267,14 +2293,15 @@ def settings_page() -> None:
     if not _require_login():
         return
     _shell("settings")
-    settings = load_settings()
+    username = _current_username()
+    settings = load_settings(username)
     with ui.column().classes("max-w-5xl mx-auto w-full px-5 md:px-8 py-8 gap-6"):
         ui.label("模型与服务连接").classes("eyebrow")
         ui.label("把本机服务和百炼模型接入工作台").classes(
             "text-3xl font-bold tracking-tight"
         )
         ui.label(
-            "所有 API 地址、模型名和密钥保存到项目根目录 .env；该文件已加入 Git 忽略。"
+            f"当前账号：{username}。API 地址、模型名和百炼密钥会单独保存在项目根目录 .env 中；该文件已加入 Git 忽略。"
         ).classes("muted")
 
         with ui.card().classes("surface w-full p-6 gap-4"):
@@ -2398,6 +2425,7 @@ def settings_page() -> None:
 
         def save() -> None:
             save_settings(
+                username,
                 {
                     "scene_api_url": scene_api_url.value.strip(),
                     "asr_url": asr_url.value.strip(),
@@ -2414,6 +2442,101 @@ def settings_page() -> None:
         ui.button("保存服务设置", icon="save", on_click=save).props(
             "unelevated color=deep-purple-5"
         ).classes("self-start")
+
+
+@ui.page("/accounts")
+def accounts_page() -> None:
+    if not _require_login():
+        return
+    if not _is_admin():
+        ui.navigate.to("/")
+        return
+    _shell("accounts")
+    with ui.column().classes("max-w-5xl mx-auto w-full px-5 md:px-8 py-8 gap-6"):
+        ui.label("账号管理").classes("eyebrow")
+        ui.label("创建账号并维护登录密码").classes(
+            "text-3xl font-bold tracking-tight"
+        )
+        ui.label(
+            "账号和明文密码存储在项目根目录 users.json。此文件只保存在本机，不会提交到 GitHub。"
+        ).classes("muted")
+
+        with ui.card().classes("surface w-full p-6 gap-4"):
+            ui.label("添加账号").classes("section-title")
+            with ui.row().classes("w-full items-end gap-3"):
+                new_username = ui.input("新账号").classes("flex-1")
+                new_password = ui.input(
+                    "初始密码", password=True, password_toggle_button=True
+                ).classes("flex-1")
+
+                def add_account() -> None:
+                    try:
+                        create_user(
+                            str(new_username.value or ""),
+                            str(new_password.value or ""),
+                        )
+                    except Exception as exc:
+                        ui.notify(str(exc), type="negative", position="top")
+                        return
+                    ui.notify("账号已创建。", type="positive", position="top")
+                    ui.navigate.reload()
+
+                ui.button("创建账号", icon="person_add", on_click=add_account).props(
+                    "unelevated color=deep-purple-5"
+                )
+
+        with ui.card().classes("surface w-full p-6 gap-4"):
+            ui.label("现有账号").classes("section-title")
+            for user in load_users():
+                account_username = str(user["username"])
+                with ui.row().classes(
+                    "w-full items-center gap-3 border-b border-slate-700/50 pb-3"
+                ):
+                    with ui.column().classes("min-w-32 gap-1"):
+                        ui.label(account_username).classes("font-semibold")
+                        if user.get("is_admin"):
+                            ui.badge("管理员", color="deep-purple-5")
+                    reset_password = ui.input(
+                        "输入新密码（至少 8 位）",
+                        password=True,
+                        password_toggle_button=True,
+                    ).classes("flex-1")
+
+                    def reset_account_password(
+                        target: str = account_username,
+                        password_field: Any = reset_password,
+                    ) -> None:
+                        try:
+                            update_user_password(
+                                target, str(password_field.value or "")
+                            )
+                        except Exception as exc:
+                            ui.notify(str(exc), type="negative", position="top")
+                            return
+                        ui.notify(f"{target} 的密码已更新。", type="positive", position="top")
+                        ui.navigate.reload()
+
+                    ui.button(
+                        "更新密码",
+                        icon="key",
+                        on_click=reset_account_password,
+                    ).props("outline color=cyan-4")
+                    if account_username != "admin":
+
+                        def remove_account(target: str = account_username) -> None:
+                            try:
+                                delete_user(target)
+                            except Exception as exc:
+                                ui.notify(str(exc), type="negative", position="top")
+                                return
+                            ui.notify(f"账号 {target} 已删除。", type="positive", position="top")
+                            ui.navigate.reload()
+
+                        ui.button(
+                            "删除",
+                            icon="delete_outline",
+                            on_click=remove_account,
+                        ).props("flat color=red-4")
 
 
 def configure_static_files() -> None:
