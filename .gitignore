@@ -1,0 +1,19 @@
+# Python environments and bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Local credentials and runtime data
+.env
+.env.*
+!.env.example
+.nicegui/
+data/
+output/
+*.sqlite3
+*.sqlite3-*
+
+# OS and logs
+.DS_Store
+*.log
